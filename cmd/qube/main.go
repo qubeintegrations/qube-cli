@@ -423,6 +423,9 @@ admin.read_customer_data, changing anything builds.manage -- which an agent's se
                                    lands, and exits 1 when one fails or the wait runs out (--timeout D
                                    sets the limit too). Under --json, results go to stderr and stdout
                                    holds the build at the end.
+  admin build ID repo --out DIR [--force | --check]  the build as a prospect's repo, written under DIR
+                                   (once the code gate is approved). --check writes nothing and
+                                   exits 1 when DIR differs from what the server renders now.
   Gates are approved, and builds reopened, only on the admin page in a browser: no session holds that.
 
 Acting in a customer's organization:

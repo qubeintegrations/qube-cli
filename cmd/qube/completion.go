@@ -31,7 +31,7 @@ var commandTree = map[string][]string{
 		"--xml", "--events", "--io", "--events-after", "--queue", "--worker", "--args", "--status", "--subject", "--days",
 		"--actor", "--token", "--action", "--all", "--staff",
 		"integration-requests", "integration-request", "builds", "build", "set-app", "kit", "files", "set", "start", "manifest", "stage",
-		"test-company", "--out", "--force", "--stack", "--http", "--mapping-out", "--mapping-in", "--error", "--output", "--wait"},
+		"test-company", "repo", "--out", "--force", "--stack", "--http", "--mapping-out", "--mapping-in", "--error", "--output", "--wait"},
 	"act-as": {"--reason", "--for", "--production", "--access", "--write-budget", "--wait", "--no-wait", "--resume", "--end", "--status"},
 }
 

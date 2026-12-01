@@ -650,7 +650,7 @@ func (c *ctx) adminBuilds(cl *api.Client, args []string) {
 	fmt.Printf("Started build %d of request %s (build %s). Next: %s.\n", num(out.Data["number"]), requestID, str(out.Data["id"]), nextLabel(out.Data))
 }
 
-const buildUsage = "qube admin build ID [manifest [set FILE|-] | stage STAGE running|done|failed [--error MSG] [--output JSON|@FILE] | test-company [--wait]]"
+const buildUsage = "qube admin build ID [manifest [set FILE|-] | stage STAGE running|done|failed [--error MSG] [--output JSON|@FILE] | test-company [--wait] | repo --out DIR [--force|--check]]"
 
 func (c *ctx) adminBuild(cl *api.Client, args []string) {
 	id, rest := leadingID(args, buildUsage)
@@ -683,9 +683,113 @@ func (c *ctx) adminBuild(cl *api.Client, args []string) {
 		c.adminBuildStage(cl, id, rest[1:])
 	case "test-company":
 		c.adminTestCompany(cl, id, rest[1:])
+	case "repo":
+		c.adminBuildRepo(cl, id, rest[1:])
 	default:
 		ui.Usage("usage: %s", buildUsage)
 	}
+}
+
+// adminBuildRepo writes the build as a prospect's repo (qube's docs/prospect-repos.md) under
+// DIR, or with --check compares DIR with it and writes nothing.
+func (c *ctx) adminBuildRepo(cl *api.Client, id string, args []string) {
+	const usage = "qube admin build ID repo --out DIR [--force | --check]"
+	fs := flag.NewFlagSet("admin build repo", flag.ExitOnError)
+	outDir := fs.String("out", "", "the directory to write the repo's files under (created if needed)")
+	force := fs.Bool("force", false, "overwrite files that already exist")
+	check := fs.Bool("check", false, "write nothing; exit 1 when DIR differs from the server's render")
+	parseAnywhere(fs, args)
+	if fs.NArg() > 0 || *outDir == "" || (*force && *check) {
+		ui.Usage("usage: %s", usage)
+	}
+	var out struct {
+		Data struct {
+			Name   string    `json:"name"`
+			Number int       `json:"number"`
+			Files  []kitFile `json:"files"`
+		} `json:"data"`
+	}
+	c.call(cl, "GET", buildPath(id, "/repo"), nil, nil, &out)
+	d := out.Data
+	if *check {
+		differ, err := repoDiffers(*outDir, d.Files)
+		if err != nil {
+			ui.Fail("%v", err)
+		}
+		if ui.JSON {
+			ui.PrintJSON(map[string]interface{}{"out": *outDir, "name": d.Name, "up_to_date": len(differ) == 0, "differ": differ})
+		} else if len(differ) == 0 {
+			fmt.Printf("%s matches build %d's repo (%s).\n", *outDir, d.Number, plural(len(d.Files), "file", "files"))
+		} else {
+			fmt.Printf("%s differs from build %d's repo:\n  %s\n", *outDir, d.Number, strings.Join(differ, "\n  "))
+		}
+		if len(differ) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+	written, err := writeKitFiles(*outDir, d.Files, *force)
+	if err != nil {
+		ui.Fail("%v", err)
+	}
+	if ui.JSON {
+		files := []map[string]interface{}{}
+		for _, f := range written {
+			files = append(files, map[string]interface{}{"path": f.Path, "bytes": len(f.Content)})
+		}
+		ui.PrintJSON(map[string]interface{}{"out": *outDir, "name": d.Name, "number": d.Number, "files": files})
+		return
+	}
+	fmt.Printf("Wrote build %d's repo, %s, to %s. Suggested name: %s\n", d.Number, plural(len(written), "file", "files"), *outDir, d.Name)
+}
+
+// repoDiffers lists how dir differs from files: each file missing or changed, and each file in
+// dir the render doesn't have (outside .git). Paths are checked as writeKitFiles checks them.
+func repoDiffers(dir string, files []kitFile) ([]string, error) {
+	want := map[string]string{}
+	for _, f := range files {
+		rel, err := safeKitPath(f.Path)
+		if err != nil {
+			return nil, fmt.Errorf("the server sent %v", err)
+		}
+		want[filepath.ToSlash(rel)] = f.Content
+	}
+	var differ []string
+	for rel, content := range want {
+		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		switch {
+		case os.IsNotExist(err):
+			differ = append(differ, "missing: "+rel)
+		case err != nil:
+			return nil, err
+		case string(got) != content:
+			differ = append(differ, "changed: "+rel)
+		}
+	}
+	err := filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			if e.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if _, ok := want[filepath.ToSlash(rel)]; !ok {
+			differ = append(differ, "extra: "+filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	sort.Strings(differ)
+	return differ, nil
 }
 
 func (c *ctx) adminManifestSet(cl *api.Client, id string, args []string) {
