@@ -1124,3 +1124,64 @@ func TestBuildCommandsAreInHelpAndCompletion(t *testing.T) {
 		}
 	}
 }
+
+func repoHandler(files []map[string]interface{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, dataOf(map[string]interface{}{"build_id": buildID, "number": 1, "name": "hillside-signs-quickbooks-desktop", "files": files}))
+	}
+}
+
+func repoFixture() []map[string]interface{} {
+	return []map[string]interface{}{
+		{"path": "README.md", "content": "# Hillside Signs and QuickBooks Desktop\n"},
+		{"path": "app/services/quickbooks_desktop/post_bill.rb", "content": "class PostBill\nend\n"},
+	}
+}
+
+// The repo is written under --out; --check then matches, and names each file changed, missing
+// or extra once the directory drifts, exiting 1. .git is never counted.
+func TestAdminBuildRepoWritesAndChecks(t *testing.T) {
+	if inChild(t, func(c *ctx) {
+		c.adminBuild(c.staffClient(), []string{buildID, "repo", "--out", os.Getenv("REPO_OUT"), "--check"})
+	}) {
+		return
+	}
+	out := filepath.Join(t.TempDir(), "repo")
+	c := staffCtx(t, true, map[string]http.HandlerFunc{buildBase + "/repo": repoHandler(repoFixture())})
+	setJSON(t, false)
+	text := captureStdout(t, func() { c.adminBuild(c.staffClient(), []string{buildID, "repo", "--out", out}) })
+	if !strings.Contains(text, "Wrote build 1's repo, 2 files, to "+out+". Suggested name: hillside-signs-quickbooks-desktop") {
+		t.Fatalf("output:\n%s", text)
+	}
+	if readFile(t, filepath.Join(out, "app", "services", "quickbooks_desktop", "post_bill.rb")) != "class PostBill\nend\n" {
+		t.Fatal("a file is missing or wrong")
+	}
+	if err := os.MkdirAll(filepath.Join(out, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, ".git", "HEAD"), []byte("ref\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, text := runChild(t, c, "REPO_OUT="+out); code != 0 || !strings.Contains(text, "matches build 1's repo (2 files)") {
+		t.Fatalf("check on a fresh write: exit %d:\n%s", code, text)
+	}
+
+	if err := os.WriteFile(filepath.Join(out, "README.md"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "notes.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(out, "app", "services", "quickbooks_desktop", "post_bill.rb")); err != nil {
+		t.Fatal(err)
+	}
+	code, text := runChild(t, c, "REPO_OUT="+out)
+	if code == 0 {
+		t.Fatalf("check passed on a drifted repo:\n%s", text)
+	}
+	for _, want := range []string{"changed: README.md", "extra: notes.txt", "missing: app/services/quickbooks_desktop/post_bill.rb"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output lacks %q:\n%s", want, text)
+		}
+	}
+}
