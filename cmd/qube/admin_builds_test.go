@@ -249,7 +249,7 @@ func TestAdminKitShowAndSet(t *testing.T) {
 	})
 	setJSON(t, false)
 	out := captureStdout(t, func() { c.adminIntegrationRequest(c.staffClient(), []string{reqID, "kit"}) })
-	for _, want := range []string{"Code for:  Ruby on Rails, Faraday", "Stack:     rails", "HTTP:      faraday", "Mapping out (2 lines):\n  inv = Invoice.new\n  inv.save", "Mapping in: none"} {
+	for _, want := range []string{"Code for:  Ruby on Rails, Faraday", "Stack:     rails", "HTTP:      faraday", "Mapping out (2 lines):\n  inv = Invoice.new\n  inv.save", "Mapping in: none", "Notes: none"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("kit lacks %q:\n%s", want, out)
 		}
@@ -1212,5 +1212,98 @@ func TestAdminBuildRepoPushQueuesIt(t *testing.T) {
 	text := captureStdout(t, func() { c.adminBuild(c.staffClient(), []string{buildID, "repo", "push"}) })
 	if method != "POST" || !strings.Contains(text, "Queued the push to qube-builds/hillside-signs-quickbooks-desktop.") {
 		t.Fatalf("%s:\n%s", method, text)
+	}
+}
+
+func TestAdminKitShowsNotes(t *testing.T) {
+	detail := requestDetail()
+	detail["kit"].(map[string]interface{})["notes"] = []interface{}{
+		map[string]interface{}{"kind": "worked_around", "at": "mapping_out:3", "saw": "No invoice number", "does": "Sends the order id", "suggest": "Add a number column"},
+	}
+	c := staffCtx(t, true, map[string]http.HandlerFunc{
+		reqPath: func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, dataOf(detail)) },
+	})
+	setJSON(t, false)
+	out := captureStdout(t, func() { c.adminIntegrationRequest(c.staffClient(), []string{reqID, "kit"}) })
+	for _, want := range []string{"Notes (1):\n  worked_around (at mapping_out:3)\n    Saw: No invoice number\n    Does: Sends the order id\n    Suggest: Add a number column"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("kit lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// A notes file that isn't a JSON list is refused before anything is sent.
+func testKitSetRefusesNotes(t *testing.T, content, want string) {
+	if inChild(t, func(c *ctx) { c.adminKitSet(c.staffClient(), reqID, []string{"--notes", os.Getenv("NOTES_FILE")}) }) {
+		return
+	}
+	file := filepath.Join(t.TempDir(), "notes.json")
+	if content != "" {
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := false
+	c := staffCtx(t, true, map[string]http.HandlerFunc{reqPath + "/kit": func(w http.ResponseWriter, r *http.Request) { sent = true }})
+	code, out := runChild(t, c, "NOTES_FILE="+file)
+	if code != ui.ExitFailure || !strings.Contains(out, want) || sent {
+		t.Fatalf("exit %d, sent %v:\n%s", code, sent, out)
+	}
+}
+
+func TestAdminKitSetRefusesNullNotes(t *testing.T) {
+	testKitSetRefusesNotes(t, "null", "not a JSON list of notes: null")
+}
+
+func TestAdminKitSetRefusesAnObjectOfNotes(t *testing.T) {
+	testKitSetRefusesNotes(t, `{"kind": "fixed"}`, "not a JSON list of notes")
+}
+
+func TestAdminKitSetRefusesAMissingNotesFile(t *testing.T) {
+	testKitSetRefusesNotes(t, "", "no such file")
+}
+
+// Before the first push there's no repo yet; an earlier failed attempt's error is shown.
+func TestAdminBuildRepoPushShowsALastError(t *testing.T) {
+	c := staffCtx(t, true, map[string]http.HandlerFunc{buildBase + "/repo/push": func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 202, dataOf(map[string]interface{}{"queued": true, "repo": map[string]interface{}{"error": "GitHub answered 502", "error_at": "2026-12-07T18:00:00Z"}}))
+	}})
+	setJSON(t, false)
+	text := captureStdout(t, func() { c.adminBuild(c.staffClient(), []string{buildID, "repo", "push"}) })
+	for _, want := range []string{"Queued the push; the first one creates the repo.", "The last attempt failed: GitHub answered 502", "admin page shows when it lands"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("lacks %q:\n%s", want, text)
+		}
+	}
+	setJSON(t, true)
+	text = captureStdout(t, func() { c.adminBuild(c.staffClient(), []string{buildID, "repo", "push"}) })
+	var data map[string]interface{}
+	if err := json.Unmarshal([]byte(text), &data); err != nil || data["queued"] != true {
+		t.Fatalf("json: %v\n%s", err, text)
+	}
+}
+
+func TestAdminBuildRepoPushRefused(t *testing.T) {
+	if inChild(t, func(c *ctx) { c.adminBuild(c.staffClient(), []string{buildID, "repo", "push"}) }) {
+		return
+	}
+	c := staffCtx(t, true, map[string]http.HandlerFunc{buildBase + "/repo/push": func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 409, map[string]interface{}{"error": map[string]interface{}{"code": "gate_not_approved", "message": "The code gate isn't approved."}})
+	}})
+	code, out := runChild(t, c)
+	if code != ui.ExitFailure || !strings.Contains(out, "HTTP 409 gate_not_approved: The code gate isn't approved.") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+func TestAdminBuildRepoPushTakesNoArguments(t *testing.T) {
+	if inChild(t, func(c *ctx) { c.adminBuild(c.staffClient(), []string{buildID, "repo", "push", "extra"}) }) {
+		return
+	}
+	sent := false
+	c := staffCtx(t, true, map[string]http.HandlerFunc{buildBase + "/repo/push": func(w http.ResponseWriter, r *http.Request) { sent = true }})
+	code, out := runChild(t, c)
+	if code != ui.ExitUsage || !strings.Contains(out, "qube admin build ID repo push") || sent {
+		t.Fatalf("exit %d, sent %v:\n%s", code, sent, out)
 	}
 }

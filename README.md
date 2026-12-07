@@ -294,7 +294,8 @@ qube admin integration-request REQUEST_ID set-app APP_ID   # the sandbox app it 
 qube admin build BUILD_ID stage install done --output '{"installed": ["record_payment"]}'
 qube admin build BUILD_ID test-company --wait              # runs on the server; each scenario prints as it ends
 qube admin integration-request REQUEST_ID kit files --out ./kit
-qube admin integration-request REQUEST_ID kit set --mapping-out out.rb --mapping-in in.rb
+qube admin integration-request REQUEST_ID kit set --mapping-out out.rb --mapping-in in.rb --notes notes.json
+qube admin build BUILD_ID repo push                        # queue the push of the build's repo to GitHub
 ```
 
 - `manifest set FILE|-` sends the file as written. A 422 prints the server's message and then each
@@ -307,7 +308,10 @@ qube admin integration-request REQUEST_ID kit set --mapping-out out.rb --mapping
   refuses an absolute path or one with `..`, a file that is a link or a directory, and any
   existing file without `--force`, and it checks every path before it writes the first.
 - `kit set` sends only the fields you give (`--stack`, `--http`, `--mapping-out FILE`,
-  `--mapping-in FILE`); an empty value clears one.
+  `--mapping-in FILE`, `--notes FILE`); an empty value clears one. The notes file is a JSON list of
+  what the build fixed, worked around or changed in the app.
+- `repo push` queues the push and returns. The first push creates the private repo in
+  `qube-builds`; the request's admin page shows when a push lands, or why it failed.
 - `stage STAGE running|done|failed [--error MSG] [--output JSON|@FILE]`: `failed` needs an error,
   and the stage keeps the output it has when `--output` is left out.
 

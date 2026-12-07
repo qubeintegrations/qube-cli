@@ -383,6 +383,30 @@ func printKit(w io.Writer, kit map[string]interface{}) {
 		}
 		fmt.Fprintf(w, "\n%s (%s):\n%s\n", m.title, plural(lineCount(text), "line", "lines"), indent(text))
 	}
+	printNotes(w, kit["notes"])
+}
+
+// printNotes lists the build notes: what the build fixed, worked around or changed in the app.
+func printNotes(w io.Writer, v interface{}) {
+	notes, _ := v.([]interface{})
+	if len(notes) == 0 {
+		fmt.Fprintf(w, "\nNotes: none\n")
+		return
+	}
+	fmt.Fprintf(w, "\nNotes (%d):\n", len(notes))
+	for _, n := range notes {
+		note, _ := n.(map[string]interface{})
+		head := "  " + orEmpty(str(note["kind"]), "?")
+		if at := str(note["at"]); at != "" {
+			head += " (at " + at + ")"
+		}
+		fmt.Fprintln(w, head)
+		for _, f := range []struct{ title, key string }{{"Saw", "saw"}, {"Does", "does"}, {"Suggest", "suggest"}} {
+			if text := str(note[f.key]); text != "" {
+				fmt.Fprintf(w, "    %s: %s\n", f.title, text)
+			}
+		}
+	}
 }
 
 func (c *ctx) adminKitSet(cl *api.Client, id string, args []string) {
@@ -446,7 +470,10 @@ func readNotesFile(name string) []interface{} {
 	if err != nil {
 		ui.Fail("%v", err)
 	}
-	if err := json.Unmarshal(data, &notes); err != nil {
+	if err := json.Unmarshal(data, &notes); err != nil || notes == nil {
+		if err == nil {
+			err = fmt.Errorf("null")
+		}
 		ui.Fail("%s: not a JSON list of notes: %v", name, err)
 	}
 	return notes
@@ -731,11 +758,16 @@ func (c *ctx) adminBuildRepoPush(cl *api.Client, id string, args []string) {
 		ui.PrintJSON(out.Data)
 		return
 	}
-	if repo, ok := out.Data["repo"].(map[string]interface{}); ok && str(repo["full_name"]) != "" {
-		fmt.Printf("Queued the push to %s. `qube admin build %s` shows when it lands.\n", str(repo["full_name"]), id)
-		return
+	repo, _ := out.Data["repo"].(map[string]interface{})
+	if name := str(repo["full_name"]); name != "" {
+		fmt.Printf("Queued the push to %s.\n", name)
+	} else {
+		fmt.Println("Queued the push; the first one creates the repo.")
 	}
-	fmt.Printf("Queued the push; the first one creates the repo. `qube admin build %s` shows when it lands.\n", id)
+	if msg := str(repo["error"]); msg != "" {
+		fmt.Printf("The last attempt failed: %s\n", msg)
+	}
+	fmt.Println("The request's admin page shows when it lands, or why it failed.")
 }
 
 // adminBuildRepo writes the build as a prospect's repo (qube's docs/prospect-repos.md) under
