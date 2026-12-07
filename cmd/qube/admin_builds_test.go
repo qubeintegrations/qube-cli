@@ -282,6 +282,21 @@ func TestAdminKitShowAndSet(t *testing.T) {
 	if !reflect.DeepEqual(body, map[string]interface{}{"kit_http": "", "kit_mapping_in": ""}) {
 		t.Fatalf("clearing sent %v", body)
 	}
+
+	// notes go as the file's JSON list; an empty name clears them
+	notesFile := filepath.Join(dir, "notes.json")
+	if err := os.WriteFile(notesFile, []byte(`[{"kind": "fixed", "saw": "a", "does": "b"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = captureStdout(t, func() { c.adminKitSet(c.staffClient(), reqID, []string{"--notes", notesFile}) })
+	want := []interface{}{map[string]interface{}{"kind": "fixed", "saw": "a", "does": "b"}}
+	if !reflect.DeepEqual(body, map[string]interface{}{"kit_notes": want}) {
+		t.Fatalf("notes sent %v", body)
+	}
+	_ = captureStdout(t, func() { c.adminKitSet(c.staffClient(), reqID, []string{"--notes", ""}) })
+	if !reflect.DeepEqual(body, map[string]interface{}{"kit_notes": []interface{}{}}) {
+		t.Fatalf("clearing notes sent %v", body)
+	}
 }
 
 func TestAdminKitSetWithNothingToSet(t *testing.T) {
@@ -1183,5 +1198,19 @@ func TestAdminBuildRepoWritesAndChecks(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestAdminBuildRepoPushQueuesIt(t *testing.T) {
+	var method string
+	c := staffCtx(t, true, map[string]http.HandlerFunc{buildBase + "/repo/push": func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"data": {"queued": true, "repo": {"full_name": "qube-builds/hillside-signs-quickbooks-desktop"}}}`))
+	}})
+	setJSON(t, false)
+	text := captureStdout(t, func() { c.adminBuild(c.staffClient(), []string{buildID, "repo", "push"}) })
+	if method != "POST" || !strings.Contains(text, "Queued the push to qube-builds/hillside-signs-quickbooks-desktop.") {
+		t.Fatalf("%s:\n%s", method, text)
 	}
 }
