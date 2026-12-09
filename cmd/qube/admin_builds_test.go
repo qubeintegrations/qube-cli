@@ -1260,7 +1260,7 @@ func TestAdminKitSetRefusesAnObjectOfNotes(t *testing.T) {
 }
 
 func TestAdminKitSetRefusesAMissingNotesFile(t *testing.T) {
-	testKitSetRefusesNotes(t, "", "no such file")
+	testKitSetRefusesNotes(t, "", "notes.json") // the OS words the error; the name is in it everywhere
 }
 
 // Before the first push there's no repo yet; an earlier failed attempt's error is shown.
