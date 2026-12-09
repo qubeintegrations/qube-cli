@@ -283,6 +283,9 @@ func kitSummary(kit map[string]interface{}) string {
 			parts = append(parts, m.name+" none")
 		}
 	}
+	if notes, ok := kit["notes"].([]interface{}); ok && len(notes) > 0 {
+		parts = append(parts, plural(len(notes), "note", "notes"))
+	}
 	return strings.Join(parts, ", ")
 }
 
@@ -380,15 +383,40 @@ func printKit(w io.Writer, kit map[string]interface{}) {
 		}
 		fmt.Fprintf(w, "\n%s (%s):\n%s\n", m.title, plural(lineCount(text), "line", "lines"), indent(text))
 	}
+	printNotes(w, kit["notes"])
+}
+
+// printNotes lists the build notes: what the build fixed, worked around or changed in the app.
+func printNotes(w io.Writer, v interface{}) {
+	notes, _ := v.([]interface{})
+	if len(notes) == 0 {
+		fmt.Fprintf(w, "\nNotes: none\n")
+		return
+	}
+	fmt.Fprintf(w, "\nNotes (%d):\n", len(notes))
+	for _, n := range notes {
+		note, _ := n.(map[string]interface{})
+		head := "  " + orEmpty(str(note["kind"]), "?")
+		if at := str(note["at"]); at != "" {
+			head += " (at " + at + ")"
+		}
+		fmt.Fprintln(w, head)
+		for _, f := range []struct{ title, key string }{{"Saw", "saw"}, {"Does", "does"}, {"Suggest", "suggest"}} {
+			if text := str(note[f.key]); text != "" {
+				fmt.Fprintf(w, "    %s: %s\n", f.title, text)
+			}
+		}
+	}
 }
 
 func (c *ctx) adminKitSet(cl *api.Client, id string, args []string) {
-	const usage = "qube admin integration-request ID kit set [--stack S] [--http H] [--mapping-out FILE] [--mapping-in FILE]"
+	const usage = "qube admin integration-request ID kit set [--stack S] [--http H] [--mapping-out FILE] [--mapping-in FILE] [--notes FILE]"
 	fs := flag.NewFlagSet("admin integration-request kit set", flag.ExitOnError)
 	stack := fs.String("stack", "", "the kit's stack, as the admin page lists them: rails, express_ts, fastapi... or generic (empty: detect)")
 	httpLib := fs.String("http", "", "an HTTP library the stack uses: faraday, net_http, fetch, axios, requests, httpx (empty: the default)")
 	mappingOut := fs.String("mapping-out", "", "a file with the code that maps the app's records to QuBe Sync's requests (empty: none)")
 	mappingIn := fs.String("mapping-in", "", "a file with the code that maps QuBe Sync's answers into the app's records (empty: none)")
+	notes := fs.String("notes", "", "a JSON file listing what the build fixed, worked around or changed in the app (empty: none)")
 	parseAnywhere(fs, args)
 	if fs.NArg() > 0 {
 		ui.Usage("usage: %s", usage)
@@ -404,6 +432,8 @@ func (c *ctx) adminKitSet(cl *api.Client, id string, args []string) {
 			body["kit_mapping_out"] = readMappingFile(*mappingOut)
 		case "mapping-in":
 			body["kit_mapping_in"] = readMappingFile(*mappingIn)
+		case "notes":
+			body["kit_notes"] = readNotesFile(*notes)
 		}
 	})
 	if len(body) == 0 {
@@ -428,6 +458,25 @@ func readMappingFile(name string) string {
 		ui.Fail("%v", err)
 	}
 	return string(data)
+}
+
+// readNotesFile is the build notes from a JSON file (a list); an empty name clears them.
+func readNotesFile(name string) []interface{} {
+	notes := []interface{}{}
+	if name == "" {
+		return notes
+	}
+	data, err := os.ReadFile(name)
+	if err != nil {
+		ui.Fail("%v", err)
+	}
+	if err := json.Unmarshal(data, &notes); err != nil || notes == nil {
+		if err == nil {
+			err = fmt.Errorf("null")
+		}
+		ui.Fail("%s: not a JSON list of notes: %v", name, err)
+	}
+	return notes
 }
 
 // kitFile is one file of the generated kit, as GET .../kit/files answers it: Path is where it is
@@ -650,7 +699,7 @@ func (c *ctx) adminBuilds(cl *api.Client, args []string) {
 	fmt.Printf("Started build %d of request %s (build %s). Next: %s.\n", num(out.Data["number"]), requestID, str(out.Data["id"]), nextLabel(out.Data))
 }
 
-const buildUsage = "qube admin build ID [manifest [set FILE|-] | stage STAGE running|done|failed [--error MSG] [--output JSON|@FILE] | test-company [--wait] | repo --out DIR [--force|--check]]"
+const buildUsage = "qube admin build ID [manifest [set FILE|-] | stage STAGE running|done|failed [--error MSG] [--output JSON|@FILE] | test-company [--wait] | repo --out DIR [--force|--check] | repo push]"
 
 func (c *ctx) adminBuild(cl *api.Client, args []string) {
 	id, rest := leadingID(args, buildUsage)
@@ -684,10 +733,41 @@ func (c *ctx) adminBuild(cl *api.Client, args []string) {
 	case "test-company":
 		c.adminTestCompany(cl, id, rest[1:])
 	case "repo":
+		if len(rest) > 1 && rest[1] == "push" {
+			c.adminBuildRepoPush(cl, id, rest[2:])
+			return
+		}
 		c.adminBuildRepo(cl, id, rest[1:])
 	default:
 		ui.Usage("usage: %s", buildUsage)
 	}
+}
+
+// adminBuildRepoPush asks the server to push the build's repo to GitHub (qube's
+// docs/build-repo-access.md); the push runs in a job, so this returns once it's queued.
+func (c *ctx) adminBuildRepoPush(cl *api.Client, id string, args []string) {
+	const usage = "qube admin build ID repo push"
+	fs := flag.NewFlagSet("admin build repo push", flag.ExitOnError)
+	parseAnywhere(fs, args)
+	if fs.NArg() > 0 {
+		ui.Usage("usage: %s", usage)
+	}
+	var out dataAnswer
+	c.call(cl, "POST", buildPath(id, "/repo/push"), nil, nil, &out)
+	if ui.JSON {
+		ui.PrintJSON(out.Data)
+		return
+	}
+	repo, _ := out.Data["repo"].(map[string]interface{})
+	if name := str(repo["full_name"]); name != "" {
+		fmt.Printf("Queued the push to %s.\n", name)
+	} else {
+		fmt.Println("Queued the push; the first one creates the repo.")
+	}
+	if msg := str(repo["error"]); msg != "" {
+		fmt.Printf("The last attempt failed: %s\n", msg)
+	}
+	fmt.Println("The request's admin page shows when it lands, or why it failed.")
 }
 
 // adminBuildRepo writes the build as a prospect's repo (qube's docs/prospect-repos.md) under

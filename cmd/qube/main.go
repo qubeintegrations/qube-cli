@@ -404,8 +404,8 @@ admin.read_customer_data, changing anything builds.manage -- which an agent's se
   admin integration-requests [--status submitted|building|delivered] [--page N] [--page-size N]
   admin integration-request ID                       what they sent, the kit, the app, the latest build
   admin integration-request ID set-app APP_ID        the sandbox app the build installs and tests in
-  admin integration-request ID kit                   the kit's stack, HTTP library and mappings
-  admin integration-request ID kit set [--stack S] [--http H] [--mapping-out FILE] [--mapping-in FILE]
+  admin integration-request ID kit                   the kit's stack, HTTP library, mappings and notes
+  admin integration-request ID kit set [--stack S] [--http H] [--mapping-out FILE] [--mapping-in FILE] [--notes FILE]
                                    only the fields you give; an empty value clears one
   admin integration-request ID kit files --out DIR [--force]
                                    the generated kit's files, written under DIR: never outside it
@@ -426,6 +426,8 @@ admin.read_customer_data, changing anything builds.manage -- which an agent's se
   admin build ID repo --out DIR [--force | --check]  the build as a prospect's repo, written under DIR
                                    (once the code gate is approved). --check writes nothing and
                                    exits 1 when DIR differs from what the server renders now.
+  admin build ID repo push                           queue the server's push of the build's repo to
+                                   GitHub (qube-builds); the request's admin page shows when it lands.
   Gates are approved, and builds reopened, only on the admin page in a browser: no session holds that.
 
 Acting in a customer's organization:
